@@ -68,6 +68,10 @@ label{display:block;margin:14px 0 6px;color:var(--mute);font-size:14px}
 .solo #t2,.solo #chip2,.solo #codeBox,.solo #localCam,.solo #newCode{display:none}
 .solo .grid,.one .grid{grid-template-columns:1fr;grid-template-rows:1fr}
 .one .tile.empty{display:none}
+.eco{position:fixed;inset:0;background:#000;color:#4a5361;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;z-index:20;text-align:center;padding:24px;font-size:15px}
+.eco[hidden]{display:none}
+.eco b{font-size:20px;color:#2ec27e}
+.eco b.bad{color:#ff5d5d}
 .rot{position:absolute;right:10px;bottom:10px;min-height:40px;padding:4px 12px;background:rgba(0,0,0,.55);border-color:transparent;color:#fff;font-size:14px;z-index:2}
 button.on-btn{background:var(--acc);border-color:var(--acc);color:#1a1300}
 .zone{position:absolute;border:2px dashed var(--acc);border-radius:6px;pointer-events:none;display:none}
@@ -111,14 +115,6 @@ button.rec-on{background:var(--bad);border-color:var(--bad);color:#fff}
       <option value="1">Caméra 1 : départ du service</option>
       <option value="2">Caméra 2 : zone d'impact</option>
     </select>
-    <label for="camQ">Qualité vidéo</label>
-    <select id="camQ" style="width:100%">
-      <option value="720-30">720p · 30 images/s</option>
-      <option value="720-60">720p · 60 images/s (recommandé)</option>
-      <option value="1080-30">1080p · 30 images/s</option>
-      <option value="1080-60">1080p · 60 images/s</option>
-      <option value="720-max">720p · le plus d'images/s possible (test)</option>
-    </select>
     <div class="row" style="margin-top:14px">
       <button class="primary" id="camStart">Démarrer</button>
       <button id="camFlip">Changer d'objectif</button>
@@ -127,7 +123,12 @@ button.rec-on{background:var(--bad);border-color:var(--bad);color:#fff}
   <video id="preview" playsinline muted autoplay></video>
   <div class="status" id="camStatus">Prêt</div>
   <p class="help" id="camInfo"></p>
-  <p class="help">Laisse cette page ouverte au premier plan : l'écran reste allumé tant qu'elle est active.</p>
+  <p class="help">Laisse cette page ouverte au premier plan : l'écran reste allumé tant qu'elle est active. Une fois connecté, l'écran passe au noir pour économiser la batterie (la caméra continue de filmer).</p>
+  <div class="eco" id="eco" hidden>
+    <b id="ecoState">Connecté ✓</b>
+    <span>Écran noir pour économiser la batterie.<br>La caméra continue de filmer et d'envoyer.</span>
+    <span>Touche l'écran pour voir l'aperçu.</span>
+  </div>
 </section>
 
 <!-- Écran -->
@@ -144,13 +145,6 @@ button.rec-on{background:var(--bad);border-color:var(--bad);color:#fff}
       <b id="dVal">8 s</b>
       <button id="dPlus" aria-label="Plus de délai">+</button>
     </div>
-    <select id="quality" aria-label="Qualité">
-      <option value="640-30">Qualité standard</option>
-      <option value="960-30">Haute qualité</option>
-      <option value="1280-60">Très haute · 60 i/s</option>
-      <option value="1920-60">Maximum · 1080p 60 i/s</option>
-      <option value="1280-max">720p · toutes les images reçues (test)</option>
-    </select>
     <button id="autoBtn">Ralenti auto : non</button>
     <button id="rec">● Enregistrer</button>
     <span class="code" id="recInfo"></span>
@@ -167,6 +161,10 @@ button.rec-on{background:var(--bad);border-color:var(--bad);color:#fff}
     <select id="autoSpeed" aria-label="Vitesse du ralenti auto">
       <option value="0.5">Ralenti auto ×0,5</option>
       <option value="0.25">Ralenti auto ×0,25</option>
+    </select>
+    <select id="codecSel" aria-label="Compression">
+      <option value="hw">Compression vidéo matérielle (économe)</option>
+      <option value="jpeg">Compression en images (compatible)</option>
     </select>
     <button id="localCam">Ajouter la caméra de l'iPad</button>
     <button id="newCode">Nouveau code</button>
@@ -230,23 +228,37 @@ let facing = 'environment', camCode = '', camNum = 1, camRunning = false;
 $('codeIn').value = store.get('code', '');
 $('camSel').value = String(store.get('camNum', 1));
 
-function camStatus(txt, cls){ const s = $('camStatus'); s.textContent = txt; s.className = 'status' + (cls ? ' ' + cls : ''); }
+function camStatus(txt, cls){
+  const s = $('camStatus'); s.textContent = txt; s.className = 'status' + (cls ? ' ' + cls : '');
+  $('ecoState').textContent = txt; $('ecoState').className = cls === 'bad' ? 'bad' : '';
+}
+
+/* --- Économie d'énergie sur l'iPhone : écran noir (OLED = presque rien) et aperçu coupé --- */
+let ecoTimer = null;
+function ecoOn(){
+  if(!camRunning) return;
+  $('preview').pause(); $('preview').srcObject = null;   // l'aperçu ne coûte plus rien ; l'envoi continue
+  $('eco').hidden = false;
+}
+function ecoOff(){
+  $('eco').hidden = true;
+  $('preview').srcObject = camStream; $('preview').play().catch(() => {});
+  clearTimeout(ecoTimer); ecoTimer = setTimeout(ecoOn, 20000);   // retour au noir après 20 s
+}
+$('eco').addEventListener('click', ecoOff);
 
 async function openCamera(){
   if(camStream) camStream.getTracks().forEach(t => t.stop());
-  const [resS, fpsS] = $('camQ').value.split('-');
-  const res = Number(resS), fps = fpsS === 'max' ? 240 : Number(fpsS);
   camStream = await navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: { facingMode: { ideal: facing }, width: { ideal: res === 1080 ? 1920 : 1280 }, height: { ideal: res }, frameRate: { ideal: fps } }
+    video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } }
   });
-  const st = camStream.getVideoTracks()[0].getSettings ? camStream.getVideoTracks()[0].getSettings() : {};
-  let cap = '';
-  try{ const c = camStream.getVideoTracks()[0].getCapabilities(); if(c.frameRate && c.frameRate.max) cap = ' (maximum annoncé par Safari : ' + Math.round(c.frameRate.max) + ' images/s)'; }catch(e){}
-  $('camInfo').textContent = st.width ? 'Capturé : ' + st.width + '×' + st.height + ' · ' + Math.round(st.frameRate || fps) + ' images/s' + cap : '';
-  if(camCall) camCall._br = null;
-  $('preview').srcObject = camStream;
-  $('preview').play().catch(() => {});
+  const track = camStream.getVideoTracks()[0];
+  try{ track.contentHint = 'motion'; }catch(e){}   // l'encodeur privilégie la fluidité
+  const st = track.getSettings ? track.getSettings() : {};
+  $('camInfo').textContent = st.width ? 'Capturé : ' + st.width + '×' + st.height + ' · ' + Math.round(st.frameRate || 60) + ' images/s' : '';
+  if(camCall) camCall._br = false;
+  if($('eco').hidden){ $('preview').srcObject = camStream; $('preview').play().catch(() => {}); }
   // si un appel est déjà en cours, on remplace la piste vidéo sans couper
   const pc = camCall && camCall.peerConnection;
   if(pc){
@@ -280,6 +292,7 @@ function watchCall(){
       badSince = 0;
       applyBitrate();
       camStatus('Connecté à l’écran ✓ (caméra ' + camNum + ')', 'ok');
+      if($('eco').hidden && !ecoTimer) ecoTimer = setTimeout(ecoOn, 5000);
     } else if(st === 'failed' || st === 'disconnected' || st === 'closed'){
       if(!badSince) badSince = Date.now();
       if(Date.now() - badSince > 4000){ badSince = 0; dial(); }
@@ -287,7 +300,7 @@ function watchCall(){
     // l'iPhone coupe la caméra quand la page passe en arrière-plan
     const tr = camStream && camStream.getVideoTracks()[0];
     if(camRunning && tr && tr.readyState === 'ended' && document.visibilityState === 'visible') openCamera().catch(() => {});
-  }, 1000);
+  }, 2000);
 }
 
 $('camStart').onclick = async () => {
@@ -314,30 +327,23 @@ $('camStart').onclick = async () => {
 };
 
 // débit d'envoi : sans ça le navigateur plafonne souvent vers 2 Mb/s et l'image se dégrade dès que ça bouge
-const BITRATE = { '720-30': 4e6, '720-60': 6e6, '1080-30': 8e6, '1080-60': 12e6, '720-max': 10e6 };
-$('camQ').value = store.get('camQ', '720-60');
 async function applyBitrate(){
-  const pc = camCall && camCall.peerConnection, q = $('camQ').value;
-  if(!pc || camCall._br === q) return;
-  camCall._br = q;
+  const pc = camCall && camCall.peerConnection;
+  if(!pc || camCall._br) return;
+  camCall._br = true;
   for(const s of pc.getSenders()){
     if(!s.track || s.track.kind !== 'video') continue;
     try{
       const p = s.getParameters();
       if(!p.encodings || !p.encodings.length) p.encodings = [{}];
-      p.encodings[0].maxBitrate = BITRATE[q];
-      const mf = q.endsWith('max') ? 240 : Number(q.split('-')[1]);
-      p.encodings[0].maxFramerate = mf;
+      p.encodings[0].maxBitrate = 5e6;      // 720p 60 : net sans gaspiller la radio Wi-Fi
+      p.encodings[0].maxFramerate = 60;
       // priorité à la fluidité : si le réseau faiblit, baisser la netteté plutôt que le nombre d'images
       try{ await s.setParameters(Object.assign({}, p, { degradationPreference: 'maintain-framerate' })); }
       catch(e){ await s.setParameters(p); }
     }catch(e){}
   }
 }
-$('camQ').onchange = async () => {
-  store.set('camQ', $('camQ').value);
-  if(camRunning) try{ await openCamera(); applyBitrate(); }catch(e){ camStatus('Cette qualité n’est pas disponible sur cet iPhone', 'bad'); }
-};
 
 // changer de position (1 ↔ 2) en cours de route : on se reconnecte avec le nouveau numéro
 $('camSel').onchange = () => {
@@ -355,30 +361,13 @@ $('camFlip').onclick = async () => {
 const S = {
   delay: store.get('delay', 8),   // secondes
   rewind: 30,                     // secondes revisionnables en plus du délai
-  width: store.get('width', 640), // largeur des images stockées
-  fps: 30,
+  width: 1280, fps: 60,           // tout est pensé pour du 720p à 60 images/s
+  jq: 0.8, rbr: 6e6,              // qualité JPEG (mode compatible) · débit des enregistrements
   paused: false, playing: false, pauseAt: 0, viewT: 0, lastTick: 0
 };
-// préréglages de qualité côté iPad : taille des images en mémoire, cadence, compression, débit d'enregistrement
-const PRESETS = {
-  '640-30':  { width: 640,  fps: 30, jq: 0.72, rbr: 4e6,  cw: 1280, ch: 720,  cf: 30 },
-  '960-30':  { width: 960,  fps: 30, jq: 0.75, rbr: 6e6,  cw: 1280, ch: 720,  cf: 30 },
-  '1280-60': { width: 1280, fps: 60, jq: 0.8,  rbr: 10e6, cw: 1280, ch: 720,  cf: 60 },
-  '1920-60': { width: 1920, fps: 60, jq: 0.82, rbr: 14e6, cw: 1920, ch: 1080, cf: 60 },
-  '1280-max': { width: 1280, fps: 240, jq: 0.78, rbr: 14e6, cw: 1280, ch: 720, cf: 240 }
-};
-function setPreset(key){
-  const p = PRESETS[key] || PRESETS['960-30'];
-  S.preset = PRESETS[key] ? key : '960-30';
-  S.width = p.width; S.fps = p.fps; S.jq = p.jq; S.rbr = p.rbr;
-  $('quality').value = S.preset;
-  store.set('preset', S.preset);
-}
 function localVideo(facingMode){
-  const p = PRESETS[S.preset];
-  return { audio: false, video: { facingMode: { ideal: facingMode }, width: { ideal: p.cw }, height: { ideal: p.ch }, frameRate: { ideal: p.cf } } };
+  return { audio: false, video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } } };
 }
-setPreset(store.get('preset', '960-30'));
 
 function mkSlot(n){
   return { n, frames: [], video: null, stream: null, call: null, local: false, pending: 0, lastCap: 0,
@@ -414,7 +403,6 @@ function setDelay(v){
 setDelay(S.delay);
 $('dMinus').onclick = () => setDelay(S.delay - 1);
 $('dPlus').onclick = () => setDelay(S.delay + 1);
-$('quality').onchange = e => { setPreset(e.target.value); if(solo && slots[0].local) startSolo(); };
 $('more').onclick = () => { const b = $('moreBar'); b.style.display = b.style.display === 'none' ? 'flex' : 'none'; };
 $('fs').onclick = () => {
   const el = document.documentElement;
@@ -423,6 +411,7 @@ $('fs').onclick = () => {
 
 function detach(slot){
   recStopSlot(slot);
+  closeCodec(slot); slot.mode = null;
   slot.gen = (slot.gen || 0) + 1;
   if(slot.stream && slot.local) slot.stream.getTracks().forEach(t => t.stop());
   if(slot.video){ slot.video.srcObject = null; slot.video.remove(); }
@@ -607,8 +596,9 @@ function grab(slot, v, meta){
   // différé, ralenti, zone et pause voient tous l'image dans le bon sens
   const rot = slot.rot || 0, side = rot % 180 !== 0;
   const sw = side ? v.videoHeight : v.videoWidth, sh = side ? v.videoWidth : v.videoHeight;
-  const k = Math.min(1, S.width / Math.max(sw, sh));
-  const w = Math.round(sw * k), h = Math.round(sh * k);
+  // taille fixe (grand côté 1280) même si le Wi-Fi fait varier la résolution reçue
+  const k = S.width / Math.max(sw, sh);
+  const w = 2 * Math.round(sw * k / 2), h = 2 * Math.round(sh * k / 2);
   const c = slot.cap;
   if(c.width !== w || c.height !== h){ c.width = w; c.height = h; }
   const cx = c.getContext('2d');
@@ -618,6 +608,7 @@ function grab(slot, v, meta){
   cx.drawImage(v, -dw / 2, -dh / 2, dw, dh);
   cx.setTransform(1, 0, 0, 1, 0, 0);
   if(A.on && slot === detSlot()) motion(slot, c, t);
+  if(HW && slot.mode !== 'jpeg'){ encodeHW(slot, c, t, w, h); return; }
   slot.pending++;
   const gen = slot.gen, wk = workerFor(slot);
   if(wk){
@@ -628,6 +619,138 @@ function grab(slot, v, meta){
       slot.pending--;
       if(b && slot.gen === gen) store_frame(slot, t, b);
     }, 'image/jpeg', S.jq);
+  }
+}
+
+/* --- Compression vidéo matérielle (H.264 via WebCodecs) ---
+   Les images sont compressées et décompressées par la puce vidéo de l'iPad au lieu du processeur :
+   beaucoup moins de calcul, de chaleur et de mémoire (≈ 0,7 Mo/s par caméra au lieu de ≈ 6). */
+const HW_CODEC = 'avc1.42e020';   // H.264 « baseline », niveau 3.2 = 720p à 60 i/s
+const hwCfg = (w, h) => ({ codec: HW_CODEC, width: w, height: h, bitrate: 6e6, framerate: 60,
+  hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', avc: { format: 'avc' } });
+let HW = false;
+async function checkHW(){
+  HW = false;
+  if(store.get('codec', 'hw') !== 'hw') return;
+  if(typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined' || typeof VideoFrame === 'undefined') return;
+  try{
+    const e = await VideoEncoder.isConfigSupported(hwCfg(1280, 720));
+    const d = await VideoDecoder.isConfigSupported({ codec: HW_CODEC, codedWidth: 1280, codedHeight: 720 });
+    HW = !!(e.supported && d.supported);
+  }catch(err){ HW = false; }
+}
+checkHW();
+$('codecSel').value = store.get('codec', 'hw');
+$('codecSel').onchange = async e => {
+  store.set('codec', e.target.value);
+  await checkHW();
+  for(const s of slots){ closeCodec(s); s.mode = null; s.frames = []; s.shown = null; }
+};
+
+function closeCodec(slot){
+  try{ slot.enc && slot.enc.state !== 'closed' && slot.enc.close(); }catch(e){}
+  try{ slot.dec && slot.dec.state !== 'closed' && slot.dec.close(); }catch(e){}
+  slot.enc = null; slot.dec = null; slot.dcfg = null; slot.dcfgId = 0; slot.decCfgId = -1;
+  slot.fedT = null; slot.seqOK = false; slot.targetT = null; slot.shownT = null; slot.flushing = false; slot.liveFlush = 0;
+}
+// si quelque chose ne marche pas sur cet appareil : retour automatique au mode compatible pour cette caméra
+function toJpeg(slot, why){
+  console.warn('Caméra ' + slot.n + ' : mode compatible (' + why + ')');
+  closeCodec(slot); slot.mode = 'jpeg'; slot.frames = []; slot.shown = null;
+}
+function setupEnc(slot, w, h){
+  closeCodec(slot);
+  slot.frames = []; slot.shown = null;
+  const gen = slot.gen;
+  try{
+    const enc = new VideoEncoder({
+      output: (chunk, meta) => {
+        if(slot.gen !== gen || slot.enc !== enc) return;
+        if(meta && meta.decoderConfig){ slot.dcfg = meta.decoderConfig; slot.dcfgId++; }
+        slot.frames.push({ t: chunk.timestamp / 1000, c: chunk, key: chunk.type === 'key', sz: chunk.byteLength });
+        slot.count++;
+      },
+      error: () => { if(slot.enc === enc) toJpeg(slot, 'encodeur'); }
+    });
+    enc.configure(hwCfg(w, h));
+    slot.enc = enc; slot.encW = w; slot.encH = h; slot.encN = 0; slot.lastEncT = 0;
+    return true;
+  }catch(e){ toJpeg(slot, 'configuration'); return false; }
+}
+function encodeHW(slot, c, t, w, h){
+  if(!slot.enc || slot.enc.state === 'closed' || slot.encW !== w || slot.encH !== h){ if(!setupEnc(slot, w, h)) return; }
+  if(slot.enc.encodeQueueSize > 4) return;            // la puce est occupée : on saute une image
+  if(t <= slot.lastEncT) t = slot.lastEncT + 0.01;
+  slot.lastEncT = t;
+  let vf;
+  try{ vf = new VideoFrame(c, { timestamp: Math.round(t * 1000) }); }catch(e){ toJpeg(slot, 'image'); return; }
+  try{ slot.enc.encode(vf, { keyFrame: slot.encN++ % 30 === 0 }); }   // image clé toutes les 0,5 s
+  catch(e){ toJpeg(slot, 'encodage'); }
+  vf.close();
+}
+
+function setupDec(slot){
+  try{ slot.dec && slot.dec.state !== 'closed' && slot.dec.close(); }catch(e){}
+  try{
+    const dec = new VideoDecoder({
+      output: vf => {
+        if(slot.dec !== dec){ vf.close(); return; }
+        slot.lastOut = performance.now();
+        const ft = vf.timestamp / 1000;
+        // on garde la plus récente image décodée qui ne dépasse pas l'instant voulu
+        if(slot.targetT !== null && ft <= slot.targetT && (slot.shownT === null || ft > slot.shownT)){
+          if(slot.bmp && slot.bmp.close) slot.bmp.close();
+          slot.bmp = vf; slot.shownT = ft; paint(slot);
+        } else vf.close();
+      },
+      error: () => {
+        if(slot.dec !== dec) return;
+        slot.dec = null; slot.seqOK = false;
+        slot.decErr = (slot.decErr || 0) + 1;
+        if(slot.decErr > 5) toJpeg(slot, 'décodeur');
+      }
+    });
+    dec.configure(Object.assign({}, slot.dcfg, { hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true }));
+    slot.dec = dec; slot.decCfgId = slot.dcfgId; slot.seqOK = false;
+    return true;
+  }catch(e){ toJpeg(slot, 'décodeur'); return false; }
+}
+function findIdx(frames, T){
+  let lo = 0, hi = frames.length - 1, r = -1;
+  while(lo <= hi){ const m = (lo + hi) >> 1; if(frames[m].t <= T){ r = m; lo = m + 1; } else hi = m - 1; }
+  return r;
+}
+function renderHW(slot, T){
+  const fr = slot.frames, idx = findIdx(fr, T), now = performance.now();
+  if(idx < 0 || !slot.dcfg || slot.flushing) return;
+  const target = fr[idx];
+  if(target.t !== slot.targetT){
+    if(!slot.dec || slot.dec.state === 'closed' || slot.decCfgId !== slot.dcfgId){ if(!setupDec(slot)) return; }
+    let start = -1;
+    // lecture normale : on donne juste les images qui suivent la dernière fournie
+    if(slot.seqOK && slot.fedT !== null && target.t > slot.fedT){
+      let j = idx; while(j > 0 && fr[j - 1].t > slot.fedT) j--;
+      if(j > 0 && fr[j - 1].t === slot.fedT && idx - j <= 30) start = j;
+    }
+    // saut (pause, curseur, retour en arrière, ralenti auto) : on repart de l'image clé précédente
+    if(start < 0){
+      let k = idx; while(k > 0 && !fr[k].key) k--;
+      if(!fr[k].key) return;
+      try{ slot.dec.reset(); slot.dec.configure(Object.assign({}, slot.dcfg, { hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true })); }
+      catch(e){ toJpeg(slot, 'saut'); return; }
+      start = k; slot.shownT = null;
+    }
+    try{ for(let i = start; i <= idx; i++) slot.dec.decode(fr[i].c); }
+    catch(e){ slot.seqOK = false; return; }
+    slot.seqOK = true; slot.fedT = target.t; slot.targetT = target.t; slot.targetAt = now;
+  }
+  // certains décodeurs gardent les dernières images en réserve : on les force à sortir si rien ne vient
+  if(slot.dec && slot.shownT !== slot.targetT && slot.dec.decodeQueueSize === 0 &&
+     now - Math.max(slot.lastOut || 0, slot.targetAt || 0) > 250){
+    slot.flushing = true;
+    if(!S.paused && !A.replay && ++slot.liveFlush > 40) { toJpeg(slot, 'latence'); return; }
+    const dec = slot.dec;
+    dec.flush().catch(() => {}).then(() => { if(slot.dec === dec){ slot.flushing = false; slot.seqOK = false; } });
   }
 }
 
@@ -696,7 +819,8 @@ $('autoSpeed').onchange = e => { A.speed = Number(e.target.value); store.set('au
 function imgRect(slot){
   const W = slot.cv.clientWidth, H = slot.cv.clientHeight, b = slot.bmp;
   if(!b) return { x: 0, y: 0, w: W, h: H };
-  const s = Math.min(W / b.width, H / b.height), w = b.width * s, h = b.height * s;
+  const bw = b.displayWidth || b.width, bh = b.displayHeight || b.height;
+  const s = Math.min(W / bw, H / bh), w = bw * s, h = bh * s;
   return { x: (W - w) / 2, y: (H - h) / 2, w, h };
 }
 function placeZone(){
@@ -765,9 +889,10 @@ function paint(slot){
   const cv = slot.cv, ctx = cv.getContext('2d'), b = slot.bmp;
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cv.width, cv.height);
   if(!b) return;
-  const s = Math.min(cv.width / b.width, cv.height / b.height);
-  const w = b.width * s, h = b.height * s;
-  ctx.drawImage(b, (cv.width - w) / 2, (cv.height - h) / 2, w, h);
+  const bw = b.displayWidth || b.width, bh = b.displayHeight || b.height;
+  const s = Math.min(cv.width / bw, cv.height / bh);
+  const w = bw * s, h = bh * s;
+  try{ ctx.drawImage(b, (cv.width - w) / 2, (cv.height - h) / 2, w, h); }catch(e){ if(b.displayWidth) toJpeg(slot, 'affichage'); }
 }
 
 function render(slot, T, now){
@@ -778,6 +903,7 @@ function render(slot, T, now){
   else if(!S.paused && slot.frames[0].t > T) msg = 'Différé en préparation : ' + Math.ceil((slot.frames[0].t - T) / 1000) + ' s';
   slot.msg.textContent = msg;
   slot.msg.style.display = msg ? 'flex' : 'none';
+  if(slot.frames.length && slot.frames[0].c){ renderHW(slot, T); prune(slot, now); return; }
   const f = find(slot.frames, T);
   if(f && f !== slot.shown){
     slot.shown = f;
@@ -788,10 +914,14 @@ function render(slot, T, now){
       slot.bmp = bmp; paint(slot);
     }).catch(() => {});
   }
-  // suppression des images trop anciennes
-  const keep = (S.paused ? S.pauseAt : now) - (S.delay + S.rewind) * 1000;
-  let i = 0; while(i < slot.frames.length && slot.frames[i].t < keep) i++;
-  if(i) slot.frames.splice(0, i);
+  prune(slot, now);
+}
+// suppression des images trop anciennes (en vidéo : on garde toujours une image clé en tête)
+function prune(slot, now){
+  const fr = slot.frames, keep = (S.paused ? S.pauseAt : now) - (S.delay + S.rewind) * 1000;
+  let i = 0; while(i < fr.length && fr[i].t < keep) i++;
+  if(fr.length && fr[0].c) while(i > 0 && !(fr[i] && fr[i].key)) i--;
+  if(i) fr.splice(0, i);
 }
 
 function range(){
@@ -843,9 +973,9 @@ setInterval(() => {
   let bytes = 0;
   for(const s of slots){
     s.fps = s.count; s.count = 0; s.rxf = s.rx || 0; s.rx = 0;
-    for(const f of s.frames) bytes += f.b.size;
+    for(const f of s.frames) bytes += f.b ? f.b.size : f.sz;
     s.chip.className = 'chip' + (s.stream ? ' ok' : '');
-    s.chip.textContent = 'Caméra ' + s.n + (s.stream ? ' ✓ ' + (s.video && s.video.videoWidth ? s.video.videoWidth + '×' + s.video.videoHeight + ' · ' : '') + 'reçu ' + s.rxf + ' · gardé ' + s.fps + ' i/s' : ' —');
+    s.chip.textContent = 'Caméra ' + s.n + (s.stream ? ' ✓ ' + (s.video && s.video.videoWidth ? s.video.videoWidth + '×' + s.video.videoHeight + ' · ' : '') + 'reçu ' + s.rxf + ' · gardé ' + s.fps + ' i/s' + (s.frames.length ? (s.frames[0].c ? ' · vidéo' : ' · images') : '') : ' —');
   }
   $('mem').textContent = 'Mémoire vidéo : ' + Math.round(bytes / 1048576) + ' Mo';
   // une seule caméra connectée → elle prend tout l'écran ; deux → côte à côte
