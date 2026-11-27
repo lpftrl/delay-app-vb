@@ -527,7 +527,7 @@ window.addEventListener('beforeunload', e => { if(R.files.length || R.on){ e.pre
 
 // Capture : chaque image reçue est réduite puis compressée en JPEG et horodatée (horloge de l'iPad)
 function loop(slot, v){
-  slot.base = null;
+  slot.base = null; slot.lastMt = null; slot.bad = 0; slot.noMT = false;
   const next = (ts, meta) => {
     if(slot.video !== v) return;
     slot.rx = (slot.rx || 0) + 1;
@@ -540,11 +540,22 @@ function loop(slot, v){
 // Horodatage régulier : on se cale sur l'horloge de la vidéo (mediaTime) plutôt que sur l'heure
 // d'arrivée, qui varie selon le Wi-Fi. Les images sont ainsi espacées régulièrement → lecture fluide.
 function frameTime(slot, now, meta){
-  if(!meta || typeof meta.mediaTime !== 'number') return now;
-  const mt = meta.mediaTime * 1000;
-  let t = slot.base === null ? null : slot.base + mt;
-  if(t === null || Math.abs(t - now) > 250){ slot.base = now - mt; t = now; }
-  else if(t > now) { slot.base -= (t - now); t = now; }
+  const mt = meta && typeof meta.mediaTime === 'number' ? meta.mediaTime * 1000 : null;
+  if(mt === null || slot.noMT) return now;
+  // on ne fait confiance à l'horloge vidéo que si elle avance au même rythme que la réalité
+  // (sur certains flux Safari elle reste figée : on revient alors à l'heure d'arrivée)
+  const ok = slot.lastMt != null && mt > slot.lastMt && Math.abs((mt - slot.lastMt) - (now - slot.lastNow)) < 120;
+  slot.lastMt = mt; slot.lastNow = now;
+  if(!ok){
+    slot.bad = (slot.bad || 0) + 1;
+    if(slot.bad > 30) slot.noMT = true;
+    slot.base = now - mt;
+    return now;
+  }
+  slot.bad = 0;
+  let t = slot.base + mt;
+  if(Math.abs(t - now) > 250){ slot.base = now - mt; t = now; }
+  else if(t > now){ slot.base -= (t - now); t = now; }
   return t;
 }
 
@@ -583,7 +594,7 @@ function store_frame(slot, t, b){
 function grab(slot, v, meta){
   const now = performance.now();
   const t = frameTime(slot, now, meta);
-  if(!v.videoWidth || t - slot.lastCap < 1000 / S.fps - 4 || slot.pending > 6) return;
+  if(!v.videoWidth || t - slot.lastCap < 1000 / S.fps * 0.6 || slot.pending > 6) return;
   slot.lastCap = t;
   // pivot choisi pour cette caméra (0, 90, 180, 270°) appliqué dès la capture :
   // différé, ralenti, zone et pause voient tous l'image dans le bon sens
