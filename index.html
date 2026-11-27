@@ -1,0 +1,798 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Service en différé</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+:root{--bg:#0e1116;--panel:#171b22;--line:#2a313c;--ink:#eef1f5;--mute:#93a0b0;--acc:#ffb703;--ok:#2ec27e;--bad:#ff5d5d}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-user-select:none;user-select:none}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+section{display:none;height:100%}
+section.on{display:flex;flex-direction:column}
+h1{font-size:30px;margin:0 0 6px}
+p{margin:0 0 12px;color:var(--mute)}
+button,select,input{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:12px;min-height:44px;padding:8px 14px}
+button{cursor:pointer;font-weight:600}
+button:active{transform:scale(.97)}
+button.primary{background:var(--acc);color:#1a1300;border-color:var(--acc)}
+input{width:100%;font-size:22px;letter-spacing:.2em;text-align:center}
+label{display:block;margin:14px 0 6px;color:var(--mute);font-size:14px}
+.home{justify-content:center;align-items:center;padding:24px;text-align:center}
+.home .choices{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));width:min(640px,100%);margin-top:18px}
+.home .choices button{min-height:120px;font-size:20px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+.home .choices small{font-weight:400;color:var(--mute);font-size:14px}
+.home .choices button.primary small{color:#3d2e00}
+/* Camera */
+.cam{padding:16px;gap:12px;overflow:auto}
+.cam .form{max-width:420px;width:100%;margin:0 auto}
+.cam video{width:100%;max-height:55vh;background:#000;border-radius:14px;object-fit:contain}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.row>*{flex:1}
+.status{padding:10px 14px;border-radius:12px;background:var(--panel);border:1px solid var(--line);font-weight:600;text-align:center}
+.status.ok{border-color:var(--ok);color:var(--ok)}
+.status.bad{border-color:var(--bad);color:var(--bad)}
+/* Screen */
+.top{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 12px;border-bottom:1px solid var(--line)}
+.code{font-size:15px;color:var(--mute)}
+.code b{font-size:26px;color:var(--acc);letter-spacing:.15em;margin-left:6px}
+.chip{font-size:13px;padding:4px 10px;border-radius:99px;border:1px solid var(--line);color:var(--mute)}
+.chip.ok{color:var(--ok);border-color:var(--ok)}
+.spacer{flex:1}
+.delay{display:flex;align-items:center;gap:6px}
+.delay b{min-width:56px;text-align:center;font-size:22px}
+.delay button{min-width:44px;padding:0}
+.grid{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px;min-height:0}
+@media (orientation:portrait){.grid{grid-template-columns:1fr;grid-template-rows:1fr 1fr}}
+.tile{position:relative;background:#000;border-radius:12px;overflow:hidden;min-height:0}
+.tile canvas{position:absolute;inset:0;width:100%;height:100%}
+.tile .lab{position:absolute;left:10px;top:8px;font-size:13px;font-weight:700;background:rgba(0,0,0,.55);padding:3px 9px;border-radius:8px}
+.tile .msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;color:var(--mute);font-size:17px}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 12px;border-top:1px solid var(--line)}
+.bar input[type=range]{flex:1 1 220px;min-height:44px;padding:0;letter-spacing:0;background:none;border:0;accent-color:var(--acc)}
+.bar .t{min-width:64px;text-align:right;font-variant-numeric:tabular-nums;color:var(--mute)}
+.replay{display:none}
+.paused .replay{display:flex}
+.paused .livectl{display:none}
+.badge{display:none;position:absolute;right:10px;top:8px;background:var(--acc);color:#1a1300;font-weight:800;font-size:12px;padding:3px 8px;border-radius:8px}
+.paused .badge{display:block}
+#hidden{position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none;overflow:hidden}
+#hidden video{width:2px;height:2px}
+.help{font-size:13px;color:var(--mute);text-align:center}
+.soloOnly{display:none}
+.solo .soloOnly{display:inline-flex}
+.solo #t2,.solo #chip2,.solo #codeBox,.solo #localCam,.solo #newCode{display:none}
+.solo .grid,.one .grid{grid-template-columns:1fr;grid-template-rows:1fr}
+.one .tile.empty{display:none}
+button.on-btn{background:var(--acc);border-color:var(--acc);color:#1a1300}
+.zone{position:absolute;border:2px dashed var(--acc);border-radius:6px;pointer-events:none;display:none}
+.autoOn .zone.show,.editing .zone.show{display:block}
+.editing .zone.show{background:rgba(255,183,3,.15)}
+.zone.moving{border-style:solid;border-color:var(--ok)}
+.editing .tile{touch-action:none}
+.abadge{display:none;position:absolute;left:50%;top:8px;transform:translateX(-50%);background:var(--ok);color:#002412;font-weight:800;font-size:13px;padding:4px 10px;border-radius:8px}
+.replaying .abadge{display:block}
+button.rec-on{background:var(--bad);border-color:var(--bad);color:#fff}
+#recInfo{font-variant-numeric:tabular-nums}
+.panel{position:fixed;left:12px;right:12px;bottom:12px;max-width:640px;margin:0 auto;max-height:70vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;z-index:10;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+.panel[hidden]{display:none}
+.panel h2{font-size:20px;margin:0 0 10px}
+.item{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--line)}
+.item span{flex:1 1 200px;font-size:14px;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+
+<!-- Accueil -->
+<section id="home" class="home on">
+  <h1>Service en différé</h1>
+  <p>Ouvre cette page sur l'iPad (écran) et sur chaque iPhone (caméras), connectés au même réseau.</p>
+  <div class="choices">
+    <button class="primary" id="goScreen">Écran<small>l'iPad qui affiche les deux angles</small></button>
+    <button id="goCam">Caméra<small>un iPhone sur trépied</small></button>
+    <button id="goSolo">Un seul appareil<small>il filme et affiche en différé</small></button>
+  </div>
+</section>
+
+<!-- Caméra -->
+<section id="cam" class="cam">
+  <div class="form">
+    <h1>Caméra</h1>
+    <label for="codeIn">Code affiché sur l'iPad</label>
+    <input id="codeIn" inputmode="numeric" maxlength="4" placeholder="0000" autocomplete="off">
+    <label for="camSel">Position de cet iPhone</label>
+    <select id="camSel" style="width:100%">
+      <option value="1">Caméra 1 : départ du service</option>
+      <option value="2">Caméra 2 : zone d'impact</option>
+    </select>
+    <div class="row" style="margin-top:14px">
+      <button class="primary" id="camStart">Démarrer</button>
+      <button id="camFlip">Changer d'objectif</button>
+    </div>
+  </div>
+  <video id="preview" playsinline muted autoplay></video>
+  <div class="status" id="camStatus">Prêt</div>
+  <p class="help">Laisse cette page ouverte au premier plan : l'écran reste allumé tant qu'elle est active.</p>
+</section>
+
+<!-- Écran -->
+<section id="screen">
+  <div class="top">
+    <span class="code" id="codeBox">Code<b id="codeOut">----</b></span>
+    <button class="soloOnly" id="soloFlip">Changer d'objectif</button>
+    <span class="chip" id="chip1">Caméra 1</span>
+    <span class="chip" id="chip2">Caméra 2</span>
+    <span class="spacer"></span>
+    <div class="delay livectl">
+      <button id="dMinus" aria-label="Moins de délai">−</button>
+      <b id="dVal">8 s</b>
+      <button id="dPlus" aria-label="Plus de délai">+</button>
+    </div>
+    <select id="quality" aria-label="Qualité">
+      <option value="640">Qualité standard</option>
+      <option value="960">Haute qualité</option>
+    </select>
+    <button id="autoBtn">Ralenti auto : non</button>
+    <button id="rec">● Enregistrer</button>
+    <span class="code" id="recInfo"></span>
+    <button id="recList" style="display:none">Vidéos</button>
+    <button id="more">⋯</button>
+  </div>
+  <div class="top" id="moreBar" style="display:none">
+    <button id="zoneBtn">Zone de service</button>
+    <select id="sens" aria-label="Sensibilité">
+      <option value="0.08">Sensibilité faible</option>
+      <option value="0.04">Sensibilité moyenne</option>
+      <option value="0.02">Sensibilité forte</option>
+    </select>
+    <select id="autoSpeed" aria-label="Vitesse du ralenti auto">
+      <option value="0.5">Ralenti auto ×0,5</option>
+      <option value="0.25">Ralenti auto ×0,25</option>
+    </select>
+    <button id="localCam">Ajouter la caméra de l'iPad</button>
+    <button id="newCode">Nouveau code</button>
+    <button id="fs">Plein écran</button>
+    <span class="code" id="mem"></span>
+  </div>
+  <div class="grid" id="grid">
+    <div class="tile" id="t1"><canvas id="cv1"></canvas><div class="zone" id="zone1"></div><span class="lab" id="t1lab">1 · Départ du service</span><span class="badge">PAUSE</span><span class="abadge">RALENTI AUTO</span><div class="msg" id="msg1">En attente de la caméra 1…</div></div>
+    <div class="tile" id="t2"><canvas id="cv2"></canvas><div class="zone" id="zone2"></div><span class="lab">2 · Impact</span><span class="badge">PAUSE</span><span class="abadge">RALENTI AUTO</span><div class="msg" id="msg2">En attente de la caméra 2…</div></div>
+  </div>
+  <div class="bar">
+    <button class="primary livectl" id="pause" style="flex:1">Pause / revoir</button>
+    <div class="replay row" style="flex:1 1 100%;gap:8px">
+      <button id="back">⏮ Image</button>
+      <button id="play" class="primary">▶ Lire</button>
+      <button id="fwd">Image ⏭</button>
+      <select id="speed" aria-label="Vitesse">
+        <option value="1">Vitesse ×1</option>
+        <option value="0.5" selected>Ralenti ×0,5</option>
+        <option value="0.25">Ralenti ×0,25</option>
+      </select>
+      <input type="range" id="scrub" min="0" max="1000" step="1" value="1000" aria-label="Position">
+      <span class="t" id="tLab">0,0 s</span>
+      <button id="live">Retour au différé</button>
+    </div>
+  </div>
+</section>
+
+<div class="panel" id="recPanel" hidden>
+  <h2>Vidéos enregistrées</h2>
+  <p>Elles restent dans la page tant qu'elle est ouverte : sauvegarde-les avant de la fermer. « Enregistrer » ouvre le menu de partage (Fichiers → iCloud Drive, Google Drive…, ou Photos).</p>
+  <div id="recItems"></div>
+  <div class="row" style="margin-top:12px">
+    <button class="primary" id="recAll">Tout enregistrer</button>
+    <button id="recClose">Fermer</button>
+  </div>
+</div>
+
+<div id="hidden"></div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const PREFIX = 'volleydelay-v1-';
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem('vd_'+k); return v === null ? d : JSON.parse(v); }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem('vd_'+k, JSON.stringify(v)); }catch(e){} }
+};
+function show(id){ for(const s of document.querySelectorAll('section')) s.classList.toggle('on', s.id === id); }
+
+/* ---------- Garder l'écran allumé ---------- */
+let wakeLock = null;
+async function keepAwake(){
+  try{ if(navigator.wakeLock) wakeLock = await navigator.wakeLock.request('screen'); }catch(e){}
+}
+
+/* ================= CAMÉRA (iPhone) ================= */
+let camPeer = null, camStream = null, camCall = null, camRetry = null, camWatch = null;
+let facing = 'environment', camCode = '', camNum = 1, camRunning = false;
+
+$('codeIn').value = store.get('code', '');
+$('camSel').value = String(store.get('camNum', 1));
+
+function camStatus(txt, cls){ const s = $('camStatus'); s.textContent = txt; s.className = 'status' + (cls ? ' ' + cls : ''); }
+
+async function openCamera(){
+  if(camStream) camStream.getTracks().forEach(t => t.stop());
+  camStream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }
+  });
+  $('preview').srcObject = camStream;
+  $('preview').play().catch(() => {});
+  // si un appel est déjà en cours, on remplace la piste vidéo sans couper
+  const pc = camCall && camCall.peerConnection;
+  if(pc){
+    const sender = pc.getSenders().find(s => s.track ? s.track.kind === 'video' : true);
+    if(sender) try{ await sender.replaceTrack(camStream.getVideoTracks()[0]); }catch(e){ dial(); }
+  }
+}
+
+function scheduleDial(ms){ clearTimeout(camRetry); camRetry = setTimeout(dial, ms); }
+
+function dial(){
+  clearTimeout(camRetry);
+  if(!camRunning || !camPeer || camPeer.destroyed) return;
+  if(camPeer.disconnected){ try{ camPeer.reconnect(); }catch(e){} scheduleDial(3000); return; }
+  if(camCall){ try{ camCall.close(); }catch(e){} }
+  camStatus('Connexion à l’écran…');
+  const call = camPeer.call(PREFIX + camCode + '-screen', camStream, { metadata: { cam: camNum } });
+  camCall = call;
+  if(!call){ scheduleDial(3000); return; }
+  call.on('close', () => { if(camCall === call){ camStatus('Écran déconnecté, nouvel essai…', 'bad'); scheduleDial(2000); } });
+  call.on('error', () => { if(camCall === call) scheduleDial(3000); });
+}
+
+function watchCall(){
+  clearInterval(camWatch);
+  let badSince = 0;
+  camWatch = setInterval(() => {
+    const pc = camCall && camCall.peerConnection;
+    const st = pc ? pc.iceConnectionState : 'none';
+    if(st === 'connected' || st === 'completed'){
+      badSince = 0;
+      camStatus('Connecté à l’écran ✓ (caméra ' + camNum + ')', 'ok');
+    } else if(st === 'failed' || st === 'disconnected' || st === 'closed'){
+      if(!badSince) badSince = Date.now();
+      if(Date.now() - badSince > 4000){ badSince = 0; dial(); }
+    }
+    // l'iPhone coupe la caméra quand la page passe en arrière-plan
+    const tr = camStream && camStream.getVideoTracks()[0];
+    if(camRunning && tr && tr.readyState === 'ended' && document.visibilityState === 'visible') openCamera().catch(() => {});
+  }, 1000);
+}
+
+$('camStart').onclick = async () => {
+  camCode = $('codeIn').value.replace(/\D/g, '');
+  camNum = Number($('camSel').value);
+  if(camCode.length !== 4){ camStatus('Entre le code à 4 chiffres affiché sur l’iPad', 'bad'); return; }
+  store.set('code', camCode); store.set('camNum', camNum);
+  try{ await openCamera(); }
+  catch(e){ camStatus('Accès à la caméra refusé : autorise-le dans Safari (aA → Réglages du site)', 'bad'); return; }
+  keepAwake();
+  camRunning = true;
+  if(camPeer){ try{ camPeer.destroy(); }catch(e){} }
+  camStatus('Connexion au service de mise en relation…');
+  camPeer = new Peer();
+  camPeer.on('open', dial);
+  camPeer.on('disconnected', () => { try{ camPeer.reconnect(); }catch(e){} });
+  camPeer.on('error', err => {
+    if(err.type === 'peer-unavailable') camStatus('Écran introuvable : vérifie le code et que l’iPad est sur « Écran ». Nouvel essai…', 'bad');
+    else camStatus('Problème réseau (' + err.type + '), nouvel essai…', 'bad');
+    scheduleDial(3000);
+  });
+  watchCall();
+  $('camStart').textContent = 'Reconnecter';
+};
+
+$('camFlip').onclick = async () => {
+  facing = facing === 'environment' ? 'user' : 'environment';
+  try{ await openCamera(); }catch(e){ camStatus('Impossible de changer d’objectif', 'bad'); }
+};
+
+/* ================= ÉCRAN (iPad) ================= */
+const S = {
+  delay: store.get('delay', 8),   // secondes
+  rewind: 30,                     // secondes revisionnables en plus du délai
+  width: store.get('width', 640), // largeur des images stockées
+  fps: 30,
+  paused: false, playing: false, pauseAt: 0, viewT: 0, lastTick: 0
+};
+$('quality').value = String(S.width);
+
+function mkSlot(n){
+  return { n, frames: [], video: null, stream: null, call: null, local: false, pending: 0, lastCap: 0,
+           shown: null, bmp: null, token: 0, cv: $('cv' + n), msg: $('msg' + n), chip: $('chip' + n),
+           cap: document.createElement('canvas'), count: 0, fps: 0 };
+}
+const slots = [mkSlot(1), mkSlot(2)];
+let screenPeer = null, screenCode = '';
+
+function setDelay(v){
+  S.delay = Math.max(1, Math.min(30, v));
+  $('dVal').textContent = S.delay + ' s';
+  store.set('delay', S.delay);
+}
+setDelay(S.delay);
+$('dMinus').onclick = () => setDelay(S.delay - 1);
+$('dPlus').onclick = () => setDelay(S.delay + 1);
+$('quality').onchange = e => { S.width = Number(e.target.value); store.set('width', S.width); };
+$('more').onclick = () => { const b = $('moreBar'); b.style.display = b.style.display === 'none' ? 'flex' : 'none'; };
+$('fs').onclick = () => {
+  const el = document.documentElement;
+  try{ (el.requestFullscreen || el.webkitRequestFullscreen).call(el); }catch(e){}
+};
+
+function detach(slot){
+  recStopSlot(slot);
+  if(slot.stream && slot.local) slot.stream.getTracks().forEach(t => t.stop());
+  if(slot.video){ slot.video.srcObject = null; slot.video.remove(); }
+  slot.video = null; slot.stream = null; slot.local = false; slot.call = null;
+  slot.frames = []; slot.shown = null; slot.token++;
+  if(slot.bmp){ slot.bmp.close && slot.bmp.close(); slot.bmp = null; }
+  const ctx = slot.cv.getContext('2d'); ctx.clearRect(0, 0, slot.cv.width, slot.cv.height);
+}
+
+function attach(slot, stream, local){
+  detach(slot);
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.autoplay = true;
+  v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
+  v.srcObject = stream;
+  $('hidden').appendChild(v);
+  v.play().catch(() => {});
+  slot.video = v; slot.stream = stream; slot.local = !!local;
+  loop(slot, v);
+  if(R.on) recStart(slot);
+}
+
+/* --- Enregistrement de la séance (un fichier par caméra, sur l'iPad) --- */
+const R = { on: false, start: 0, label: '', bytes: 0, files: [] };
+function pickMime(){
+  if(!window.MediaRecorder) return null;
+  for(const m of ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp8', 'video/webm'])
+    if(MediaRecorder.isTypeSupported(m)) return m;
+  return '';
+}
+function stamp(){
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '_' + p(d.getHours()) + 'h' + p(d.getMinutes());
+}
+function recStart(slot){
+  if(!R.on || !slot.stream || slot.rec) return;
+  const mime = pickMime();
+  if(mime === null) return;
+  let mr;
+  const opts = { videoBitsPerSecond: 4000000 };
+  if(mime) opts.mimeType = mime;
+  try{ mr = new MediaRecorder(slot.stream, opts); }catch(e){ return; }
+  const chunks = [];
+  slot.part = (slot.part || 0) + 1;
+  const part = slot.part;
+  mr.ondataavailable = e => { if(e.data && e.data.size){ chunks.push(e.data); R.bytes += e.data.size; } };
+  mr.onstop = () => {
+    if(!chunks.length) return;
+    const type = mr.mimeType || mime || 'video/mp4';
+    const ext = type.includes('webm') ? 'webm' : 'mp4';
+    const who = solo ? 'video' : (slot.n === 1 ? 'cam1-service' : 'cam2-impact');
+    const name = 'volley_' + R.label + '_' + who + (part > 1 ? '_partie' + part : '') + '.' + ext;
+    R.files.push(new File(chunks, name, { type: type.split(';')[0] }));
+    renderRecs();
+  };
+  mr.start(1000);
+  slot.rec = mr;
+}
+function recStopSlot(slot){
+  const mr = slot.rec;
+  slot.rec = null;
+  if(mr && mr.state !== 'inactive') try{ mr.stop(); }catch(e){}
+}
+function renderRecs(){
+  $('recItems').innerHTML = R.files.map((f, i) =>
+    '<div class="item"><span></span><button data-a="save" data-i="' + i + '">Enregistrer</button><button data-a="del" data-i="' + i + '">Supprimer</button></div>').join('') || '<p>Aucune vidéo pour l’instant.</p>';
+  $('recItems').querySelectorAll('.item span').forEach((s, i) => s.textContent = R.files[i].name + ' · ' + Math.round(R.files[i].size / 1048576) + ' Mo');
+  $('recList').style.display = R.files.length ? '' : 'none';
+  $('recList').textContent = 'Vidéos (' + R.files.length + ')';
+}
+async function saveFiles(files){
+  if(!files.length) return;
+  if(navigator.canShare && navigator.canShare({ files })){
+    try{ await navigator.share({ files }); return; }
+    catch(e){ if(e.name === 'AbortError') return; }
+  }
+  for(const f of files){
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(f); a.download = f.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+}
+$('rec').onclick = () => {
+  if(!R.on){
+    if(pickMime() === null) return;
+    R.on = true; R.start = Date.now(); R.label = stamp(); R.bytes = 0;
+    for(const s of slots){ s.part = 0; recStart(s); }
+    $('rec').textContent = '■ Arrêter'; $('rec').classList.add('rec-on');
+  } else {
+    R.on = false;
+    for(const s of slots) recStopSlot(s);
+    $('rec').textContent = '● Enregistrer'; $('rec').classList.remove('rec-on');
+    $('recInfo').textContent = '';
+    setTimeout(() => { renderRecs(); $('recPanel').hidden = false; }, 600);
+  }
+};
+$('recList').onclick = () => { renderRecs(); $('recPanel').hidden = false; };
+$('recClose').onclick = () => $('recPanel').hidden = true;
+$('recAll').onclick = () => saveFiles(R.files.slice());
+$('recItems').onclick = e => {
+  const b = e.target.closest('button'); if(!b) return;
+  const i = Number(b.dataset.i);
+  if(b.dataset.a === 'save') saveFiles([R.files[i]]);
+  else { R.files.splice(i, 1); renderRecs(); }
+};
+window.addEventListener('beforeunload', e => { if(R.files.length || R.on){ e.preventDefault(); e.returnValue = ''; } });
+
+// Capture : chaque image reçue est réduite puis compressée en JPEG et horodatée (horloge de l'iPad)
+function loop(slot, v){
+  const next = () => {
+    if(slot.video !== v) return;
+    grab(slot, v);
+    if(v.requestVideoFrameCallback) v.requestVideoFrameCallback(next); else requestAnimationFrame(next);
+  };
+  next();
+}
+function grab(slot, v){
+  const now = performance.now();
+  if(!v.videoWidth || now - slot.lastCap < 1000 / S.fps - 5 || slot.pending > 3) return;
+  slot.lastCap = now;
+  const w = S.width, h = Math.round(w * v.videoHeight / v.videoWidth);
+  const c = slot.cap;
+  if(c.width !== w || c.height !== h){ c.width = w; c.height = h; }
+  c.getContext('2d').drawImage(v, 0, 0, w, h);
+  if(A.on && slot === detSlot()) motion(slot, c, now);
+  slot.pending++;
+  c.toBlob(b => {
+    slot.pending--;
+    if(!b || slot.video !== v) return;
+    const f = slot.frames;
+    if(f.length && f[f.length - 1].t > now){ let i = f.length; while(i > 0 && f[i - 1].t > now) i--; f.splice(i, 0, { t: now, b }); }
+    else f.push({ t: now, b });
+    slot.count++;
+  }, 'image/jpeg', 0.72);
+}
+
+/* --- Ralenti automatique : détection de mouvement dans la zone de service --- */
+const A = {
+  on: store.get('autoOn', false),
+  thr: store.get('autoThr', 0.04),     // part des pixels de la zone qui doivent bouger
+  speed: store.get('autoSpeed', 0.5),
+  zone: store.get('autoZone', { x: 0, y: 0, w: 1, h: 1 }),
+  state: 'idle', mStart: 0, lastMove: 0, pending: null, replay: null, editing: false
+};
+const DW = 80, DH = 45;
+const det = document.createElement('canvas'); det.width = DW; det.height = DH;
+const dctx = det.getContext('2d', { willReadFrequently: true });
+function detSlot(){ return slots[0].stream ? slots[0] : slots[1]; }
+
+function motion(slot, src, t){
+  slot.dn = (slot.dn || 0) + 1;
+  if(slot.dn % 2) return;                       // ~15 analyses par seconde suffisent
+  dctx.drawImage(src, 0, 0, DW, DH);
+  const d = dctx.getImageData(0, 0, DW, DH).data;
+  const g = new Uint8Array(DW * DH);
+  for(let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
+  const p = slot.prevG; slot.prevG = g;
+  if(!p) return;
+  const z = A.zone;
+  const x0 = Math.floor(z.x * DW), x1 = Math.ceil((z.x + z.w) * DW);
+  const y0 = Math.floor(z.y * DH), y1 = Math.ceil((z.y + z.h) * DH);
+  let ch = 0, n = 0;
+  for(let y = y0; y < y1; y++) for(let x = x0; x < x1; x++){
+    const i = y * DW + x; n++;
+    if(Math.abs(g[i] - p[i]) > 25) ch++;
+  }
+  step(n ? ch / n : 0, t);
+}
+
+// un service = un mouvement qui dure entre 0,3 et 4 s, suivi d'un calme de 0,6 s
+function step(score, t){
+  const moving = score > A.thr;
+  $('zone' + detSlot().n).classList.toggle('moving', moving);
+  if(moving){
+    if(A.state === 'idle'){ A.state = 'moving'; A.mStart = t; }
+    A.lastMove = t;
+  } else if(A.state === 'moving' && t - A.lastMove > 600){
+    A.state = 'idle';
+    const dur = A.lastMove - A.mStart;
+    if(dur >= 300 && dur <= 4000) A.pending = { from: A.mStart - 700, to: A.lastMove + 500 };
+  }
+}
+
+function stopAutoReplay(){ A.replay = null; A.pending = null; $('screen').classList.remove('replaying'); }
+
+function autoUI(){
+  $('autoBtn').textContent = 'Ralenti auto : ' + (A.on ? 'oui' : 'non');
+  $('autoBtn').classList.toggle('on-btn', A.on);
+  $('screen').classList.toggle('autoOn', A.on);
+  $('sens').value = String(A.thr);
+  $('autoSpeed').value = String(A.speed);
+}
+autoUI();
+$('autoBtn').onclick = () => { A.on = !A.on; A.state = 'idle'; stopAutoReplay(); store.set('autoOn', A.on); autoUI(); placeZone(); };
+$('sens').onchange = e => { A.thr = Number(e.target.value); store.set('autoThr', A.thr); };
+$('autoSpeed').onchange = e => { A.speed = Number(e.target.value); store.set('autoSpeed', A.speed); };
+
+// rectangle de l'image dans son cadre (l'image est centrée sans être déformée)
+function imgRect(slot){
+  const W = slot.cv.clientWidth, H = slot.cv.clientHeight, b = slot.bmp;
+  if(!b) return { x: 0, y: 0, w: W, h: H };
+  const s = Math.min(W / b.width, H / b.height), w = b.width * s, h = b.height * s;
+  return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+}
+function placeZone(){
+  const ds = detSlot();
+  for(const s of slots){
+    const el = $('zone' + s.n);
+    el.classList.toggle('show', s === ds && !!s.stream);
+    if(s !== ds) continue;
+    const r = imgRect(s), z = A.zone;
+    el.style.left = (r.x + z.x * r.w) + 'px'; el.style.top = (r.y + z.y * r.h) + 'px';
+    el.style.width = (z.w * r.w) + 'px'; el.style.height = (z.h * r.h) + 'px';
+  }
+}
+window.addEventListener('resize', placeZone);
+
+$('zoneBtn').onclick = () => {
+  A.editing = !A.editing;
+  $('screen').classList.toggle('editing', A.editing);
+  $('zoneBtn').textContent = A.editing ? 'Trace la zone sur l’image…' : 'Zone de service';
+  $('zoneBtn').classList.toggle('on-btn', A.editing);
+  placeZone();
+};
+let drag = null;
+function normPt(slot, e){
+  const tr = slot.cv.getBoundingClientRect(), r = imgRect(slot);
+  const cl = v => Math.max(0, Math.min(1, v));
+  return { x: cl((e.clientX - tr.left - r.x) / r.w), y: cl((e.clientY - tr.top - r.y) / r.h) };
+}
+for(const s of slots){
+  const tile = $('t' + s.n);
+  tile.addEventListener('pointerdown', e => {
+    if(!A.editing || s !== detSlot()) return;
+    e.preventDefault(); tile.setPointerCapture && tile.setPointerCapture(e.pointerId);
+    drag = { s, a: normPt(s, e) };
+  });
+  tile.addEventListener('pointermove', e => {
+    if(!drag || drag.s !== s) return;
+    const b = normPt(s, e), a = drag.a;
+    A.zone = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
+    placeZone();
+  });
+  tile.addEventListener('pointerup', () => {
+    if(!drag || drag.s !== s) return;
+    drag = null;
+    if(A.zone.w < 0.05 || A.zone.h < 0.05) A.zone = store.get('autoZone', { x: 0, y: 0, w: 1, h: 1 });
+    store.set('autoZone', A.zone);
+    for(const sl of slots) sl.prevG = null;
+    $('zoneBtn').click();   // fin du mode tracé
+  });
+}
+
+// dernière image dont l'horodatage est <= T
+function find(frames, T){
+  let lo = 0, hi = frames.length - 1, r = -1;
+  while(lo <= hi){ const m = (lo + hi) >> 1; if(frames[m].t <= T){ r = m; lo = m + 1; } else hi = m - 1; }
+  return r < 0 ? null : frames[r];
+}
+
+function fitCanvas(slot){
+  const dpr = window.devicePixelRatio || 1, cv = slot.cv;
+  const W = Math.round(cv.clientWidth * dpr), H = Math.round(cv.clientHeight * dpr);
+  if(cv.width !== W || cv.height !== H){ cv.width = W; cv.height = H; return true; }
+  return false;
+}
+function paint(slot){
+  const cv = slot.cv, ctx = cv.getContext('2d'), b = slot.bmp;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cv.width, cv.height);
+  if(!b) return;
+  const s = Math.min(cv.width / b.width, cv.height / b.height);
+  const w = b.width * s, h = b.height * s;
+  ctx.drawImage(b, (cv.width - w) / 2, (cv.height - h) / 2, w, h);
+}
+
+function render(slot, T, now){
+  if(fitCanvas(slot)) paint(slot);
+  let msg = '';
+  if(!slot.stream) msg = 'En attente de la caméra ' + slot.n + '…';
+  else if(!slot.frames.length) msg = 'Réception de la vidéo…';
+  else if(!S.paused && slot.frames[0].t > T) msg = 'Différé en préparation : ' + Math.ceil((slot.frames[0].t - T) / 1000) + ' s';
+  slot.msg.textContent = msg;
+  slot.msg.style.display = msg ? 'flex' : 'none';
+  const f = find(slot.frames, T);
+  if(f && f !== slot.shown){
+    slot.shown = f;
+    const tok = ++slot.token;
+    createImageBitmap(f.b).then(bmp => {
+      if(tok !== slot.token){ bmp.close && bmp.close(); return; }
+      if(slot.bmp && slot.bmp.close) slot.bmp.close();
+      slot.bmp = bmp; paint(slot);
+    }).catch(() => {});
+  }
+  // suppression des images trop anciennes
+  const keep = (S.paused ? S.pauseAt : now) - (S.delay + S.rewind) * 1000;
+  let i = 0; while(i < slot.frames.length && slot.frames[i].t < keep) i++;
+  if(i) slot.frames.splice(0, i);
+}
+
+function range(){
+  let min = Infinity;
+  for(const s of slots) if(s.frames.length) min = Math.min(min, s.frames[0].t);
+  if(min === Infinity) min = S.pauseAt - 1000;
+  return [min, S.pauseAt];
+}
+function fmt(ms){ return (ms / 1000).toFixed(1).replace('.', ',') + ' s'; }
+
+function tick(){
+  const now = performance.now();
+  let T;
+  if(S.paused){
+    if(S.playing){
+      S.viewT += (now - S.lastTick) * S.speed;
+      if(S.viewT >= S.pauseAt){ S.viewT = S.pauseAt; S.playing = false; $('play').textContent = '▶ Lire'; }
+    }
+    const [mn, mx] = range();
+    S.viewT = Math.max(mn, Math.min(mx, S.viewT));
+    const sc = $('scrub');
+    sc.min = Math.floor(mn); sc.max = Math.ceil(mx);
+    if(!scrubbing) sc.value = S.viewT;
+    $('tLab').textContent = fmt(S.viewT - S.pauseAt);
+    T = S.viewT;
+  } else if(A.replay){
+    // ralenti auto en cours : les deux angles rejouent le service ensemble
+    const r = A.replay;
+    r.T += (now - S.lastTick) * r.speed;
+    T = r.T;
+    if(r.T >= r.to) stopAutoReplay();
+  } else {
+    T = now - S.delay * 1000;
+    // le service détecté vient d'être montré en différé → on le rejoue au ralenti
+    if(A.on && A.pending && T >= A.pending.to){
+      A.replay = { T: A.pending.from, to: A.pending.to, speed: A.speed };
+      A.pending = null;
+      $('screen').classList.add('replaying');
+      T = A.replay.T;
+    }
+  }
+  S.lastTick = now;
+  for(const s of slots) render(s, T, now);
+  requestAnimationFrame(tick);
+}
+
+// statut + mémoire chaque seconde
+setInterval(() => {
+  let bytes = 0;
+  for(const s of slots){
+    s.fps = s.count; s.count = 0;
+    for(const f of s.frames) bytes += f.b.size;
+    s.chip.className = 'chip' + (s.stream ? ' ok' : '');
+    s.chip.textContent = 'Caméra ' + s.n + (s.stream ? ' ✓ ' + s.fps + ' i/s' : ' —');
+  }
+  $('mem').textContent = 'Mémoire vidéo : ' + Math.round(bytes / 1048576) + ' Mo';
+  // une seule caméra connectée → elle prend tout l'écran ; deux → côte à côte
+  if(R.on){
+    const sec = Math.floor((Date.now() - R.start) / 1000);
+    const mb = Math.round(R.bytes / 1048576);
+    $('recInfo').textContent = '● ' + Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0') + ' · ' + mb + ' Mo' + (mb > 3000 ? ' · pense à arrêter et sauvegarder' : '');
+  }
+  const live = slots.filter(s => s.stream).length;
+  $('screen').classList.toggle('one', live === 1);
+  for(const s of slots) $('t' + s.n).classList.toggle('empty', !s.stream);
+  placeZone();
+}, 1000);
+
+/* --- Pause / revoir --- */
+let scrubbing = false;
+S.speed = 0.5;
+$('pause').onclick = () => {
+  const now = performance.now();
+  stopAutoReplay();
+  S.paused = true; S.playing = false; S.pauseAt = now; S.viewT = now - S.delay * 1000;
+  $('play').textContent = '▶ Lire';
+  $('screen').classList.add('paused');
+};
+$('live').onclick = () => { S.paused = false; S.playing = false; $('screen').classList.remove('paused'); };
+$('play').onclick = () => {
+  if(S.playing){ S.playing = false; $('play').textContent = '▶ Lire'; return; }
+  if(S.viewT >= S.pauseAt - 1) S.viewT = range()[0];
+  S.playing = true; S.lastTick = performance.now(); $('play').textContent = '⏸ Stop';
+};
+$('speed').onchange = e => S.speed = Number(e.target.value);
+$('back').onclick = () => { S.playing = false; $('play').textContent = '▶ Lire'; S.viewT -= 1000 / S.fps; };
+$('fwd').onclick = () => { S.playing = false; $('play').textContent = '▶ Lire'; S.viewT += 1000 / S.fps; };
+$('scrub').addEventListener('input', e => { scrubbing = true; S.playing = false; $('play').textContent = '▶ Lire'; S.viewT = Number(e.target.value); });
+$('scrub').addEventListener('change', () => scrubbing = false);
+$('scrub').addEventListener('pointerup', () => scrubbing = false);
+
+/* --- Mise en relation --- */
+function newCode(){ return String(Math.floor(1000 + Math.random() * 9000)); }
+
+function startPeer(){
+  if(screenPeer){ try{ screenPeer.destroy(); }catch(e){} }
+  $('codeOut').textContent = screenCode;
+  const p = new Peer(PREFIX + screenCode + '-screen');
+  screenPeer = p;
+  p.on('disconnected', () => { if(screenPeer === p) try{ p.reconnect(); }catch(e){} });
+  p.on('error', err => {
+    if(screenPeer !== p) return;
+    if(err.type === 'unavailable-id') setTimeout(() => { if(screenPeer === p) startPeer(); }, 4000);
+    else if(['network', 'server-error', 'socket-error', 'socket-closed'].includes(err.type)) setTimeout(() => { if(screenPeer === p && p.disconnected) try{ p.reconnect(); }catch(e){} }, 3000);
+  });
+  p.on('call', call => {
+    const n = call.metadata && Number(call.metadata.cam) === 2 ? 2 : 1;
+    const slot = slots[n - 1];
+    if(slot.call && slot.call !== call){ try{ slot.call.close(); }catch(e){} }
+    slot.call = call;
+    call.answer();
+    call.on('stream', st => { if(slot.call === call) attach(slot, st, false), slot.call = call; });
+    call.on('close', () => { if(slot.call === call) detach(slot); });
+  });
+}
+
+$('newCode').onclick = () => { screenCode = newCode(); store.set('screenCode', screenCode); startPeer(); };
+
+$('localCam').onclick = async () => {
+  try{
+    const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
+    const slot = slots[0].stream ? slots[1] : slots[0];
+    if(slot.call){ try{ slot.call.close(); }catch(e){} }
+    attach(slot, st, true);
+  }catch(e){ /* refusé */ }
+};
+
+/* ================= Navigation ================= */
+$('goCam').onclick = () => show('cam');
+$('goScreen').onclick = () => {
+  show('screen');
+  screenCode = store.get('screenCode', '') || newCode();
+  store.set('screenCode', screenCode);
+  startPeer();
+  keepAwake();
+  startTick();
+};
+
+/* --- Mode un seul appareil : pas de réseau, la caméra de l'appareil est affichée en différé --- */
+let solo = false, soloFacing = 'environment', ticking = false;
+function startTick(){ if(!ticking){ ticking = true; requestAnimationFrame(tick); } }
+async function startSolo(){
+  try{
+    const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: soloFacing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
+    attach(slots[0], st, true);
+  }catch(e){
+    $('msg1').textContent = 'Accès à la caméra refusé : autorise-le dans Safari (aA → Réglages du site)';
+  }
+}
+$('goSolo').onclick = () => {
+  solo = true;
+  $('screen').classList.add('solo');
+  $('t1lab').textContent = 'Différé';
+  show('screen');
+  startSolo();
+  keepAwake();
+  startTick();
+};
+$('soloFlip').onclick = () => { soloFacing = soloFacing === 'environment' ? 'user' : 'environment'; startSolo(); };
+
+document.addEventListener('visibilitychange', () => {
+  if(document.visibilityState !== 'visible') return;
+  keepAwake();
+  const tr = solo && slots[0].stream && slots[0].stream.getVideoTracks()[0];
+  if(solo && (!tr || tr.readyState === 'ended')) startSolo();
+});
+}
+</script>
+</body>
