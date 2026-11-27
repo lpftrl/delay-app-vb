@@ -322,7 +322,9 @@ async function applyBitrate(){
       if(!p.encodings || !p.encodings.length) p.encodings = [{}];
       p.encodings[0].maxBitrate = BITRATE[q];
       p.encodings[0].maxFramerate = Number(q.split('-')[1]);
-      await s.setParameters(p);
+      // priorité à la fluidité : si le réseau faiblit, baisser la netteté plutôt que le nombre d'images
+      try{ await s.setParameters(Object.assign({}, p, { degradationPreference: 'maintain-framerate' })); }
+      catch(e){ await s.setParameters(p); }
     }catch(e){}
   }
 }
@@ -414,6 +416,7 @@ $('fs').onclick = () => {
 
 function detach(slot){
   recStopSlot(slot);
+  slot.gen = (slot.gen || 0) + 1;
   if(slot.stream && slot.local) slot.stream.getTracks().forEach(t => t.stop());
   if(slot.video){ slot.video.srcObject = null; slot.video.remove(); }
   slot.video = null; slot.stream = null; slot.local = false; slot.call = null;
@@ -431,6 +434,7 @@ function attach(slot, stream, local){
   $('hidden').appendChild(v);
   v.play().catch(() => {});
   slot.video = v; slot.stream = stream; slot.local = !!local;
+  slot.gen = (slot.gen || 0) + 1; slot.pending = 0; slot.lastCap = 0;
   loop(slot, v);
   if(R.on) recStart(slot);
 }
@@ -523,22 +527,69 @@ window.addEventListener('beforeunload', e => { if(R.files.length || R.on){ e.pre
 
 // Capture : chaque image reçue est réduite puis compressée en JPEG et horodatée (horloge de l'iPad)
 function loop(slot, v){
-  const next = () => {
+  slot.base = null;
+  const next = (ts, meta) => {
     if(slot.video !== v) return;
-    grab(slot, v);
+    slot.rx = (slot.rx || 0) + 1;
+    grab(slot, v, meta);
     if(v.requestVideoFrameCallback) v.requestVideoFrameCallback(next); else requestAnimationFrame(next);
   };
   next();
 }
-function grab(slot, v){
+
+// Horodatage régulier : on se cale sur l'horloge de la vidéo (mediaTime) plutôt que sur l'heure
+// d'arrivée, qui varie selon le Wi-Fi. Les images sont ainsi espacées régulièrement → lecture fluide.
+function frameTime(slot, now, meta){
+  if(!meta || typeof meta.mediaTime !== 'number') return now;
+  const mt = meta.mediaTime * 1000;
+  let t = slot.base === null ? null : slot.base + mt;
+  if(t === null || Math.abs(t - now) > 250){ slot.base = now - mt; t = now; }
+  else if(t > now) { slot.base -= (t - now); t = now; }
+  return t;
+}
+
+// Compression JPEG dans un « worker » (fil de calcul séparé) : l'affichage n'est plus bloqué
+const WORKER_SRC = `
+let cv = null, cx = null, chain = Promise.resolve();
+onmessage = e => { chain = chain.then(() => job(e.data)).catch(() => postMessage({ id: e.data.id, blob: null })); };
+async function job(d){
+  if(!cv || cv.width !== d.bmp.width || cv.height !== d.bmp.height){ cv = new OffscreenCanvas(d.bmp.width, d.bmp.height); cx = cv.getContext('2d'); }
+  cx.drawImage(d.bmp, 0, 0); d.bmp.close();
+  const blob = await cv.convertToBlob({ type: 'image/jpeg', quality: d.q });
+  postMessage({ id: d.id, t: d.t, blob });
+}`;
+const CAN_WORK = typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined' && !!OffscreenCanvas.prototype.convertToBlob;
+function workerFor(slot){
+  if(!CAN_WORK) return null;
+  if(!slot.worker){
+    try{
+      slot.worker = new Worker(URL.createObjectURL(new Blob([WORKER_SRC], { type: 'text/javascript' })));
+      slot.worker.onmessage = e => {
+        slot.pending = Math.max(0, slot.pending - 1);
+        const { id, t, blob } = e.data;
+        if(blob && id === slot.gen) store_frame(slot, t, blob);
+      };
+    }catch(e){ slot.worker = null; }
+  }
+  return slot.worker;
+}
+function store_frame(slot, t, b){
+  const f = slot.frames;
+  if(f.length && f[f.length - 1].t >= t){ let i = f.length; while(i > 0 && f[i - 1].t > t) i--; f.splice(i, 0, { t, b }); }
+  else f.push({ t, b });
+  slot.count++;
+}
+
+function grab(slot, v, meta){
   const now = performance.now();
-  if(!v.videoWidth || now - slot.lastCap < 1000 / S.fps - 5 || slot.pending > 3) return;
-  slot.lastCap = now;
+  const t = frameTime(slot, now, meta);
+  if(!v.videoWidth || t - slot.lastCap < 1000 / S.fps - 4 || slot.pending > 6) return;
+  slot.lastCap = t;
   // pivot choisi pour cette caméra (0, 90, 180, 270°) appliqué dès la capture :
   // différé, ralenti, zone et pause voient tous l'image dans le bon sens
   const rot = slot.rot || 0, side = rot % 180 !== 0;
   const sw = side ? v.videoHeight : v.videoWidth, sh = side ? v.videoWidth : v.videoHeight;
-  const k = S.width / Math.max(sw, sh);
+  const k = Math.min(1, S.width / Math.max(sw, sh));
   const w = Math.round(sw * k), h = Math.round(sh * k);
   const c = slot.cap;
   if(c.width !== w || c.height !== h){ c.width = w; c.height = h; }
@@ -548,16 +599,18 @@ function grab(slot, v){
   const dw = side ? h : w, dh = side ? w : h;
   cx.drawImage(v, -dw / 2, -dh / 2, dw, dh);
   cx.setTransform(1, 0, 0, 1, 0, 0);
-  if(A.on && slot === detSlot()) motion(slot, c, now);
+  if(A.on && slot === detSlot()) motion(slot, c, t);
   slot.pending++;
-  c.toBlob(b => {
-    slot.pending--;
-    if(!b || slot.video !== v) return;
-    const f = slot.frames;
-    if(f.length && f[f.length - 1].t > now){ let i = f.length; while(i > 0 && f[i - 1].t > now) i--; f.splice(i, 0, { t: now, b }); }
-    else f.push({ t: now, b });
-    slot.count++;
-  }, 'image/jpeg', S.jq);
+  const gen = slot.gen, wk = workerFor(slot);
+  if(wk){
+    createImageBitmap(c).then(bmp => wk.postMessage({ id: gen, t, q: S.jq, bmp }, [bmp]))
+      .catch(() => { slot.pending--; });
+  } else {
+    c.toBlob(b => {
+      slot.pending--;
+      if(b && slot.gen === gen) store_frame(slot, t, b);
+    }, 'image/jpeg', S.jq);
+  }
 }
 
 /* --- Ralenti automatique : détection de mouvement dans la zone de service --- */
@@ -771,10 +824,10 @@ function tick(){
 setInterval(() => {
   let bytes = 0;
   for(const s of slots){
-    s.fps = s.count; s.count = 0;
+    s.fps = s.count; s.count = 0; s.rxf = s.rx || 0; s.rx = 0;
     for(const f of s.frames) bytes += f.b.size;
     s.chip.className = 'chip' + (s.stream ? ' ok' : '');
-    s.chip.textContent = 'Caméra ' + s.n + (s.stream ? ' ✓ ' + (s.video && s.video.videoWidth ? s.video.videoWidth + '×' + s.video.videoHeight + ' · ' : '') + s.fps + ' i/s' : ' —');
+    s.chip.textContent = 'Caméra ' + s.n + (s.stream ? ' ✓ ' + (s.video && s.video.videoWidth ? s.video.videoWidth + '×' + s.video.videoHeight + ' · ' : '') + 'reçu ' + s.rxf + ' · gardé ' + s.fps + ' i/s' : ' —');
   }
   $('mem').textContent = 'Mémoire vidéo : ' + Math.round(bytes / 1048576) + ' Mo';
   // une seule caméra connectée → elle prend tout l'écran ; deux → côte à côte
