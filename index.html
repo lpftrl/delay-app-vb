@@ -116,7 +116,8 @@ button.rec-on{background:var(--bad);border-color:var(--bad);color:#fff}
       <option value="720-30">720p · 30 images/s</option>
       <option value="720-60">720p · 60 images/s (recommandé)</option>
       <option value="1080-30">1080p · 30 images/s</option>
-      <option value="1080-60">1080p · 60 images/s (maximum)</option>
+      <option value="1080-60">1080p · 60 images/s</option>
+      <option value="720-max">720p · le plus d'images/s possible (test)</option>
     </select>
     <div class="row" style="margin-top:14px">
       <button class="primary" id="camStart">Démarrer</button>
@@ -148,6 +149,7 @@ button.rec-on{background:var(--bad);border-color:var(--bad);color:#fff}
       <option value="960-30">Haute qualité</option>
       <option value="1280-60">Très haute · 60 i/s</option>
       <option value="1920-60">Maximum · 1080p 60 i/s</option>
+      <option value="1280-max">720p · toutes les images reçues (test)</option>
     </select>
     <button id="autoBtn">Ralenti auto : non</button>
     <button id="rec">● Enregistrer</button>
@@ -232,13 +234,16 @@ function camStatus(txt, cls){ const s = $('camStatus'); s.textContent = txt; s.c
 
 async function openCamera(){
   if(camStream) camStream.getTracks().forEach(t => t.stop());
-  const [res, fps] = $('camQ').value.split('-').map(Number);
+  const [resS, fpsS] = $('camQ').value.split('-');
+  const res = Number(resS), fps = fpsS === 'max' ? 240 : Number(fpsS);
   camStream = await navigator.mediaDevices.getUserMedia({
     audio: false,
     video: { facingMode: { ideal: facing }, width: { ideal: res === 1080 ? 1920 : 1280 }, height: { ideal: res }, frameRate: { ideal: fps } }
   });
   const st = camStream.getVideoTracks()[0].getSettings ? camStream.getVideoTracks()[0].getSettings() : {};
-  $('camInfo').textContent = st.width ? 'Capturé : ' + st.width + '×' + st.height + ' · ' + Math.round(st.frameRate || fps) + ' images/s' : '';
+  let cap = '';
+  try{ const c = camStream.getVideoTracks()[0].getCapabilities(); if(c.frameRate && c.frameRate.max) cap = ' (maximum annoncé par Safari : ' + Math.round(c.frameRate.max) + ' images/s)'; }catch(e){}
+  $('camInfo').textContent = st.width ? 'Capturé : ' + st.width + '×' + st.height + ' · ' + Math.round(st.frameRate || fps) + ' images/s' + cap : '';
   if(camCall) camCall._br = null;
   $('preview').srcObject = camStream;
   $('preview').play().catch(() => {});
@@ -309,7 +314,7 @@ $('camStart').onclick = async () => {
 };
 
 // débit d'envoi : sans ça le navigateur plafonne souvent vers 2 Mb/s et l'image se dégrade dès que ça bouge
-const BITRATE = { '720-30': 4e6, '720-60': 6e6, '1080-30': 8e6, '1080-60': 12e6 };
+const BITRATE = { '720-30': 4e6, '720-60': 6e6, '1080-30': 8e6, '1080-60': 12e6, '720-max': 10e6 };
 $('camQ').value = store.get('camQ', '720-60');
 async function applyBitrate(){
   const pc = camCall && camCall.peerConnection, q = $('camQ').value;
@@ -321,7 +326,8 @@ async function applyBitrate(){
       const p = s.getParameters();
       if(!p.encodings || !p.encodings.length) p.encodings = [{}];
       p.encodings[0].maxBitrate = BITRATE[q];
-      p.encodings[0].maxFramerate = Number(q.split('-')[1]);
+      const mf = q.endsWith('max') ? 240 : Number(q.split('-')[1]);
+      p.encodings[0].maxFramerate = mf;
       // priorité à la fluidité : si le réseau faiblit, baisser la netteté plutôt que le nombre d'images
       try{ await s.setParameters(Object.assign({}, p, { degradationPreference: 'maintain-framerate' })); }
       catch(e){ await s.setParameters(p); }
@@ -358,7 +364,8 @@ const PRESETS = {
   '640-30':  { width: 640,  fps: 30, jq: 0.72, rbr: 4e6,  cw: 1280, ch: 720,  cf: 30 },
   '960-30':  { width: 960,  fps: 30, jq: 0.75, rbr: 6e6,  cw: 1280, ch: 720,  cf: 30 },
   '1280-60': { width: 1280, fps: 60, jq: 0.8,  rbr: 10e6, cw: 1280, ch: 720,  cf: 60 },
-  '1920-60': { width: 1920, fps: 60, jq: 0.82, rbr: 14e6, cw: 1920, ch: 1080, cf: 60 }
+  '1920-60': { width: 1920, fps: 60, jq: 0.82, rbr: 14e6, cw: 1920, ch: 1080, cf: 60 },
+  '1280-max': { width: 1280, fps: 240, jq: 0.78, rbr: 14e6, cw: 1280, ch: 720, cf: 240 }
 };
 function setPreset(key){
   const p = PRESETS[key] || PRESETS['960-30'];
@@ -870,8 +877,17 @@ $('play').onclick = () => {
   S.playing = true; S.lastTick = performance.now(); $('play').textContent = '⏸ Stop';
 };
 $('speed').onchange = e => S.speed = Number(e.target.value);
-$('back').onclick = () => { S.playing = false; $('play').textContent = '▶ Lire'; S.viewT -= 1000 / S.fps; };
-$('fwd').onclick = () => { S.playing = false; $('play').textContent = '▶ Lire'; S.viewT += 1000 / S.fps; };
+function stepFrame(dir){
+  S.playing = false; $('play').textContent = '▶ Lire';
+  let best = null;
+  for(const sl of slots) for(const f of sl.frames){
+    if(dir > 0 && f.t > S.viewT + 0.5 && (best === null || f.t < best)) best = f.t;
+    if(dir < 0 && f.t < S.viewT - 0.5 && (best === null || f.t > best)) best = f.t;
+  }
+  if(best !== null) S.viewT = best;
+}
+$('back').onclick = () => stepFrame(-1);
+$('fwd').onclick = () => stepFrame(1);
 $('scrub').addEventListener('input', e => { scrubbing = true; S.playing = false; $('play').textContent = '▶ Lire'; S.viewT = Number(e.target.value); });
 $('scrub').addEventListener('change', () => scrubbing = false);
 $('scrub').addEventListener('pointerup', () => scrubbing = false);
